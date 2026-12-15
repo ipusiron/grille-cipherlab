@@ -12,6 +12,7 @@ class UIController {
         searching: false,
         ranges: [],
         options: null,
+        result: null,
         startedAt: 0,
         processed: 0,
         total: 0
@@ -40,7 +41,6 @@ class UIController {
         const select = document.createElement('select');
         select.dataset.row = row;
         select.dataset.col = col;
-        select.setAttribute('aria-label', GrilleMessages.t('matrix.label', { row: row + 1, col: col + 1 }));
         for (let value = 1; value <= 4; value++) {
           const option = document.createElement('option');
           option.value = String(value);
@@ -73,6 +73,7 @@ class UIController {
     GrilleSamples.forEach(sample => {
       const option = document.createElement('option');
       option.value = sample.id;
+      option.dataset.i18n = sample.nameKey;
       option.textContent = GrilleMessages.t(sample.nameKey);
       samples.appendChild(option);
     });
@@ -80,10 +81,13 @@ class UIController {
   }
 
   // 4つの鍵表示を同じ状態から描画
-  renderGrilleCreator() {
+  renderGrilleCreator({ preserveDrafts = false } = {}) {
     const base = GrilleLogic.keyToBase(this.state.key);
     document.querySelectorAll('#baseMatrix select').forEach(select => {
-      select.value = String(base[Number(select.dataset.row)][Number(select.dataset.col)]);
+      const row = Number(select.dataset.row);
+      const col = Number(select.dataset.col);
+      select.value = String(base[row][col]);
+      select.setAttribute('aria-label', GrilleMessages.t('matrix.label', { row: row + 1, col: col + 1 }));
     });
     const holes = new Set(GrilleLogic.holesAt(this.state.key, 0, this.state.direction).map(cell => cell.join(',')));
     document.querySelectorAll('#punchBoard button').forEach(button => {
@@ -99,9 +103,11 @@ class UIController {
       }));
       button.classList.toggle('is-hole', hole);
     });
-    const keyInput = this.getElement('keyText');
-    if (document.activeElement !== keyInput) keyInput.value = this.state.key;
-    this.getElement('patternText').value = GrilleLogic.formatHolePattern(this.state.key);
+    if (!preserveDrafts) {
+      const keyInput = this.getElement('keyText');
+      if (document.activeElement !== keyInput) keyInput.value = this.state.key;
+      this.getElement('patternText').value = GrilleLogic.formatHolePattern(this.state.key);
+    }
     this.getElement('directionCw').checked = this.state.direction === 'cw';
     this.getElement('directionCcw').checked = this.state.direction === 'ccw';
   }
@@ -398,10 +404,12 @@ class UIController {
   }
 
   clearSolveSearch() {
+    if (this.state.solve.result?.truncated) NotificationSystem.clear('solve-notifications');
     this.state.solve.searchToken++;
     this.state.solve.searching = false;
     this.state.solve.ranges = [];
     this.state.solve.options = null;
+    this.state.solve.result = null;
     this.state.solve.processed = 0;
     this.state.solve.total = 0;
     this.getElement('solveSearch').disabled = false;
@@ -411,7 +419,7 @@ class UIController {
     this.getElement('solveResults').replaceChildren();
   }
 
-  loadSolve() {
+  loadSolve(blockIndex = 0) {
     const checked = GrilleLogic.decrypt(this.getElement('solveCipher').value, this.state.key, {
       direction: this.state.direction
     });
@@ -421,21 +429,27 @@ class UIController {
       return false;
     }
     this.state.solve.blocks = checked.blocks.map(block => block.cipher);
-    this.state.solve.blockIndex = 0;
-    const select = this.getElement('solveBlock');
-    select.replaceChildren();
-    checked.blocks.forEach((_block, index) => {
-      const option = document.createElement('option');
-      option.value = String(index);
-      option.textContent = GrilleMessages.t('solve.block', { block: index + 1, blocks: checked.blocks.length });
-      select.appendChild(option);
-    });
-    select.disabled = checked.blocks.length < 2;
+    this.state.solve.blockIndex = blockIndex;
+    this.renderSolveBlocks();
     NotificationSystem.success(GrilleMessages.t('solve.loaded', { blocks: checked.blocks.length }),
       'solve-notifications', 0);
     this.renderSolve();
     this.updateFrequencyLink('solveFrequencyLink', GrilleLogic.formatGroups(checked.letters));
     return true;
+  }
+
+  renderSolveBlocks() {
+    const { blocks, blockIndex } = this.state.solve;
+    const select = this.getElement('solveBlock');
+    select.replaceChildren();
+    blocks.forEach((_block, index) => {
+      const option = document.createElement('option');
+      option.value = String(index);
+      option.textContent = GrilleMessages.t('solve.block', { block: index + 1, blocks: blocks.length });
+      select.appendChild(option);
+    });
+    select.disabled = blocks.length < 2;
+    if (blocks.length) select.value = String(blockIndex);
   }
 
   updateFrequencyLink(id, text) {
@@ -604,9 +618,16 @@ class UIController {
     if (!solve.options) return;
     solve.searching = false;
     const elapsedMs = performance.now() - solve.startedAt;
-    const result = GrilleSolver.mergeSearchRanges(solve.ranges, solve.options, elapsedMs, partial);
+    solve.result = GrilleSolver.mergeSearchRanges(solve.ranges, solve.options, elapsedMs, partial);
+    solve.ranges = [];
     this.getElement('solveSearch').disabled = false;
     this.getElement('solveCancel').disabled = true;
+    this.renderSolveSummary();
+  }
+
+  renderSolveSummary() {
+    const result = this.state.solve.result;
+    const { partial, elapsedMs } = result;
     this.renderSolveResults(result);
     const key = partial ? 'solve.search.partial' : 'solve.search.done';
     const params = partial ? {} : { classes: result.classCount.toLocaleString(), seconds: (elapsedMs / 1000).toFixed(1) };
@@ -624,6 +645,7 @@ class UIController {
 
   renderSolveResults(result) {
     const container = this.getElement('solveResults');
+    const expanded = Array.from(container.querySelectorAll('details'), details => details.open);
     container.replaceChildren();
     if (!result.ok || !result.top.length) return;
     const table = document.createElement('table');
@@ -659,6 +681,7 @@ class UIController {
       });
       const action = document.createElement('td');
       const details = document.createElement('details');
+      details.open = !!expanded[item.rank - 1];
       const summary = document.createElement('summary');
       summary.textContent = item.canonical;
       const members = document.createElement('p');
@@ -693,7 +716,9 @@ class UIController {
     this.setKey(item.bestKey);
     this.setDirection(item.direction);
     if (workbench) {
-      this.loadSolve();
+      // A reversed preview starts at the end of the last scored block.
+      this.getElement('solveReverse').checked = item.reversed;
+      this.loadSolve(item.reversed ? this.state.solve.result.blocksUsed - 1 : 0);
       return;
     }
     this.getElement('cipherInput').value = this.getElement('solveCipher').value;
@@ -718,9 +743,10 @@ class UIController {
 
   initSolveMode() {
     this.clearSolveSearch();
+    NotificationSystem.clear('solve-notifications');
     this.state.solve.blocks = [];
     this.state.solve.blockIndex = 0;
-    this.getElement('solveBlock').replaceChildren();
+    this.renderSolveBlocks();
     this.getElement('solveBoard').replaceChildren();
     this.getElement('solveReadout').replaceChildren();
     this.updateFrequencyLink('solveFrequencyLink', '');
