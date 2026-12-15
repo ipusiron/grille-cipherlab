@@ -61,8 +61,11 @@ function applyLanguage(lang, save = false, refresh = true) {
   if (save) saveLanguage(lang);
   if (!refresh || !uiController) return;
   NotificationSystem.clearAll();
-  uiController.initGrilleCreator();
+  uiController.renderGrilleCreator({ preserveDrafts: true });
+  uiController.renderSolveBlocks();
   uiController.renderSolve();
+  if (uiController.state.solve.searching) uiController.renderSolveProgress();
+  else if (uiController.state.solve.result) uiController.renderSolveSummary();
   if (uiController.state.encryption.result) uiController.renderEncryption();
   if (uiController.state.decryption.result) uiController.renderDecryption();
   if (themeManager) themeManager.updateToggleButton();
@@ -318,9 +321,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById('copyRecovered').addEventListener('click', copyRecoveredText);
 
   document.getElementById('solveCipher').addEventListener('input', () => {
-    uiController.clearSolveSearch();
-    uiController.state.solve.blocks = [];
-    uiController.renderSolve();
+    uiController.initSolveMode();
     const normalized = GrilleLogic.normalizeText(document.getElementById('solveCipher').value);
     uiController.updateFrequencyLink('solveFrequencyLink', GrilleLogic.formatGroups(normalized.letters));
   });
@@ -331,7 +332,12 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   document.getElementById('solveRotateKey').addEventListener('click', () => uiController.rotateSolveKey());
   document.getElementById('solveReverse').addEventListener('change', () => uiController.renderSolve());
-  document.getElementById('solveLang').addEventListener('change', () => uiController.renderSolve());
+  for (const id of ['solveLang', 'solveDirections', 'solveReverseScore']) {
+    document.getElementById(id).addEventListener('change', () => {
+      uiController.clearSolveSearch();
+      if (id === 'solveLang') uiController.renderSolve();
+    });
+  }
   document.getElementById('solveSearch').addEventListener('click', () => uiController.startSolveSearch());
   document.getElementById('solveCancel').addEventListener('click', () => uiController.cancelSolveSearch());
 
